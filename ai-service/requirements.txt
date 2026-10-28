@@ -1,0 +1,56 @@
+# Smart Interview AI Service - Python 3.12 dependencies
+# All versions pinned and tested together on Windows 10/11 with Python 3.12.
+# To reproduce: python -m venv venv && venv\Scripts\activate && pip install -r requirements.txt
+
+# --- Web framework ---
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+python-multipart==0.0.20
+python-dotenv==1.0.1
+
+# --- Core numeric (TF 2.18 and MediaPipe require numpy < 2.0) ---
+numpy==1.26.4
+
+# --- Resume parsing (PDF + regex) ---
+pymupdf==1.24.14
+regex==2024.11.6
+
+# --- NLP (answer analysis / resume parsing) ---
+spacy==3.8.2
+en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
+
+# --- Computer vision ---
+# DeepFace hard-requires opencv-python while MediaPipe requires
+# opencv-contrib-python. Both are pinned to the SAME version so they
+# coexist cleanly (contrib is a superset of the base package).
+opencv-python==4.11.0.86
+opencv-contrib-python==4.11.0.86
+mediapipe==0.10.14
+
+# --- MediaPipe pulls in JAX; pin a JAX version compatible with the
+# ml-dtypes range required by TensorFlow 2.18 (<0.5.0). ---
+jax==0.4.28
+jaxlib==0.4.28
+ml-dtypes==0.4.1
+
+# --- Emotion detection ---
+# DeepFace requires TensorFlow; TensorFlow is added because the selected
+# DeepFace installation genuinely requires it for emotion analysis.
+deepface==0.0.93
+tensorflow==2.18.0
+keras==3.8.0
+# DeepFace's retinaface dependency requires tf-keras under Keras 3 / TF 2.18.
+tf-keras==2.18.0
+pandas==2.2.3
+
+# --- HTTP client for Ollama LLM calls ---
+httpx==0.27.2
+
+# --- Groq API for fast LLM streaming ---
+groq==1.6.0
+
+# --- Text-to-speech for avatar lip-sync (free, no API keys) ---
+edge-tts==7.2.8
+
+# --- Speech-to-text for conversational mode (runs locally, no API keys) ---
+faster-whisper==1.1.0
