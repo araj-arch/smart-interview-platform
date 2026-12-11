@@ -75,7 +75,7 @@ export interface SpeakResult {
 }
 
 export async function speak(text: string): Promise<SpeakResult> {
-  const { data } = await ai.post<SpeakResult>('/speak', { text }, { timeout: 30000 });
+  const { data } = await ai.post<SpeakResult>('/speak', { text }, { timeout: 12000 });
   return data;
 }
 
@@ -86,7 +86,7 @@ export async function speakWithEmotion(
   const { data } = await ai.post<SpeakEmotionResult>(
     '/speak',
     { text, emotion },
-    { timeout: 30000 }
+    { timeout: 12000 }
   );
   return data;
 }

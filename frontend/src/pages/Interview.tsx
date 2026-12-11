@@ -68,6 +68,9 @@ export function InterviewPage() {
   const [generatingFollowUp, setGeneratingFollowUp] = useState(false);
 
   const [muted, setMuted] = useState(false);
+  // Conversational mode: require one user click before speaking so the browser's
+  // autoplay policy does not silently block the interviewer's voice.
+  const [voiceStarted, setVoiceStarted] = useState(false);
 
   const [avatarState, setAvatarState] = useState<'idle' | 'speaking' | 'listening' | 'loading' | 'nodding'>('idle');
   const [avatarAudioUrl, setAvatarAudioUrl] = useState<string | null>(null);
@@ -360,10 +363,10 @@ export function InterviewPage() {
   }, [currentIndex, isConversational]);
 
   useEffect(() => {
-    if (!isConversational || !currentQuestion || conversationStartedRef.current) return;
+    if (!isConversational || !currentQuestion || !voiceStarted || conversationStartedRef.current) return;
     conversationStartedRef.current = true;
     convoLoop.startConversation(currentQuestion.text);
-  }, [isConversational, currentQuestion]);
+  }, [isConversational, currentQuestion, voiceStarted]);
 
   const analyzeCurrent = async (): Promise<StoredAnswer | null> => {
     if (!currentQuestion) return null;
@@ -681,6 +684,21 @@ export function InterviewPage() {
           {/* Conversational mode */}
           {isConversational ? (
             <div className="card p-3">
+              {!voiceStarted && (
+                <div className="mb-3 rounded-lg border border-brand-200 bg-brand-50 p-3 dark:border-brand-500/20 dark:bg-brand-500/10">
+                  <p className="text-xs font-semibold text-brand-700 dark:text-brand-300">Voice interview</p>
+                  <p className="mt-1 text-xs text-brand-700/80 dark:text-brand-300/80">
+                    The interviewer speaks out loud and listens to your answers. Click start, then allow
+                    microphone access when your browser asks.
+                  </p>
+                  <button
+                    onClick={() => setVoiceStarted(true)}
+                    className="mt-2 rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-brand-700"
+                  >
+                    ▶ Start voice interview
+                  </button>
+                </div>
+              )}
               <div className="flex gap-3">
                 <div className="w-20 flex-shrink-0 md:w-24">
                   <InterviewerAvatar

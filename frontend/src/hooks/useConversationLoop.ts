@@ -8,6 +8,88 @@ import type { ConversationalTurn, TranscriptEntry } from '../types';
 // answer is auto-submitted. Live caption updates reset this timer.
 const SILENCE_TIMEOUT_MS = 2600;
 
+/**
+ * Browser-native speech synthesis fallback.
+ *
+ * Used when the server TTS (edge-tts) is unavailable, returns no audio, or the
+ * browser blocks playback via its autoplay policy. Drives the avatar's mouth
+ * with a synthetic animation so the interviewer still visibly talks.
+ */
+function speakWithBrowser(
+  text: string,
+  emotion: string,
+  onMouth: (value: number) => void
+): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      resolve();
+      return;
+    }
+
+    const synth = window.speechSynthesis;
+    const utterance = new SpeechSynthesisUtterance(text);
+    const rateByEmotion: Record<string, number> = {
+      neutral: 1, encouraging: 0.98, impressed: 0.95,
+      thoughtful: 0.9, concerned: 0.95, happy: 1.05,
+    };
+    const pitchByEmotion: Record<string, number> = {
+      neutral: 1, encouraging: 1.03, impressed: 1.06,
+      thoughtful: 0.97, concerned: 0.95, happy: 1.08,
+    };
+    utterance.rate = rateByEmotion[emotion] ?? 1;
+    utterance.pitch = pitchByEmotion[emotion] ?? 1;
+
+    const voices = synth.getVoices();
+    const preferred =
+      voices.find(
+        (v) =>
+          v.lang.toLowerCase().startsWith('en') &&
+          /female|ava|jenny|zira|samantha|aria/i.test(v.name)
+      ) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith('en')) ||
+      voices[0];
+    if (preferred) utterance.voice = preferred;
+
+    let finished = false;
+    let frame = 0;
+    let speaking = false;
+    const start = Date.now();
+
+    const tick = () => {
+      if (!speaking) return;
+      const t = (Date.now() - start) / 1000;
+      const value = 0.28 + Math.abs(Math.sin(t * 11)) * 0.45 + Math.random() * 0.08;
+      onMouth(Math.min(1, value));
+      frame = requestAnimationFrame(tick);
+    };
+
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      speaking = false;
+      if (frame) cancelAnimationFrame(frame);
+      onMouth(0);
+      resolve();
+    };
+
+    utterance.onend = finish;
+    utterance.onerror = finish;
+
+    // Safety net: never hang the conversation if the speech engine stalls.
+    const maxMs = Math.min(60000, 3000 + text.length * 70);
+    window.setTimeout(finish, maxMs);
+
+    try {
+      synth.cancel();
+      synth.speak(utterance);
+      speaking = true;
+      frame = requestAnimationFrame(tick);
+    } catch {
+      finish();
+    }
+  });
+}
+
 export type ConversationPhase = 'idle' | 'speaking' | 'listening' | 'transcribing' | 'processing';
 
 export interface ConversationLoopState {
@@ -108,85 +190,108 @@ export function useConversationLoop(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Play audio with amplitude-based lip-sync
+  // Play audio with amplitude-based lip-sync, falling back to the browser's
+  // built-in speech synthesis when server TTS or playback is unavailable.
   const speakWithLipSync = useCallback(
     async (text: string, emotion: string) => {
       const epoch = epochRef.current;
       update({ phase: 'speaking', emotion, currentText: text });
-      try {
-        const result = await speakWithEmotion(text, emotion);
-        if (epoch !== epochRef.current || stoppedRef.current || result.fallback || !result.audio) return;
 
-        const audioData = result.audio;
-        const amplitudeData = result.amplitude || [];
+      const result = await speakWithEmotion(text, emotion).catch(() => null);
+      if (epoch !== epochRef.current || stoppedRef.current) return;
 
-        // Decode and play audio
-        const byteString = atob(audioData);
-        const ab = new ArrayBuffer(byteString.length);
-        const ia = new Uint8Array(ab);
-        for (let i = 0; i < byteString.length; i++) {
-          ia[i] = byteString.charCodeAt(i);
-        }
-        const blob = new Blob([ab], { type: result.audioFormat || 'audio/mpeg' });
-        const url = URL.createObjectURL(blob);
-        if (activeAudioRef.current) {
-          try {
-            activeAudioRef.current.pause();
-          } catch {
-            /* noop */
-          }
-        }
-        const audio = new Audio(url);
-        activeAudioRef.current = audio;
-
-        // Amplitude-based lip-sync
-        let animFrame: number;
-        const startTime = Date.now();
-
-        const animateMouth = () => {
-          if (stoppedRef.current || audio.paused) {
-            update({ mouthOpen: 0 });
-            URL.revokeObjectURL(url);
-            return;
-          }
-          const elapsed = Date.now() - startTime;
-          if (amplitudeData.length > 0) {
-            // Find the amplitude at current time
-            let amp = 0;
-            for (let i = 0; i < amplitudeData.length; i++) {
-              if (amplitudeData[i].time <= elapsed) {
-                amp = amplitudeData[i].amplitude;
-              } else {
-                break;
-              }
-            }
-            // Smooth the amplitude for natural movement
-            const smoothed = amp * 0.7 + (stateRef.current.mouthOpen || 0) * 0.3;
-            update({ mouthOpen: Math.min(1, smoothed) });
-          } else {
-            // Fallback: random subtle movement
-            update({ mouthOpen: 0.15 + Math.sin(elapsed * 0.01) * 0.1 });
-          }
-          animFrame = requestAnimationFrame(animateMouth);
-        };
-        animFrame = requestAnimationFrame(animateMouth);
-
-        await new Promise<void>((resolve) => {
-          const finish = () => {
-            if (activeAudioRef.current === audio) activeAudioRef.current = null;
-            cancelAnimationFrame(animFrame);
-            update({ mouthOpen: 0 });
-            URL.revokeObjectURL(url);
-            resolve();
-          };
-          audio.onended = finish;
-          audio.onerror = finish;
-          audio.onpause = finish;
-          audio.play().catch(finish);
-        });
-      } catch {
-        // TTS failed — skip silently
+      // No server audio -> speak with the browser so the interviewer still talks.
+      if (!result || result.fallback || !result.audio) {
+        await speakWithBrowser(text, emotion, (value) => update({ mouthOpen: value }));
+        if (epoch === epochRef.current) update({ mouthOpen: 0 });
+        return;
       }
+
+      const audioData = result.audio;
+      const amplitudeData = result.amplitude || [];
+
+      // Decode audio
+      const byteString = atob(audioData);
+      const ab = new ArrayBuffer(byteString.length);
+      const ia = new Uint8Array(ab);
+      for (let i = 0; i < byteString.length; i++) {
+        ia[i] = byteString.charCodeAt(i);
+      }
+      const blob = new Blob([ab], { type: result.audioFormat || 'audio/mpeg' });
+      const url = URL.createObjectURL(blob);
+      if (activeAudioRef.current) {
+        try {
+          activeAudioRef.current.pause();
+        } catch {
+          /* noop */
+        }
+      }
+      const audio = new Audio(url);
+      activeAudioRef.current = audio;
+
+      // Amplitude-based lip-sync
+      let animFrame = 0;
+      const startTime = Date.now();
+
+      const animateMouth = () => {
+        if (stoppedRef.current || audio.paused) {
+          update({ mouthOpen: 0 });
+          return;
+        }
+        const elapsed = Date.now() - startTime;
+        if (amplitudeData.length > 0) {
+          // Find the amplitude at current time
+          let amp = 0;
+          for (let i = 0; i < amplitudeData.length; i++) {
+            if (amplitudeData[i].time <= elapsed) {
+              amp = amplitudeData[i].amplitude;
+            } else {
+              break;
+            }
+          }
+          // Smooth the amplitude for natural movement
+          const smoothed = amp * 0.7 + (stateRef.current.mouthOpen || 0) * 0.3;
+          update({ mouthOpen: Math.min(1, smoothed) });
+        } else {
+          // Fallback: random subtle movement
+          update({ mouthOpen: 0.15 + Math.sin(elapsed * 0.01) * 0.1 });
+        }
+        animFrame = requestAnimationFrame(animateMouth);
+      };
+
+      let played = false;
+      try {
+        await audio.play();
+        played = true;
+        animFrame = requestAnimationFrame(animateMouth);
+      } catch {
+        played = false;
+      }
+
+      if (!played) {
+        // Autoplay blocked (no user gesture yet) -> browser voice fallback.
+        URL.revokeObjectURL(url);
+        if (activeAudioRef.current === audio) activeAudioRef.current = null;
+        await speakWithBrowser(text, emotion, (value) => update({ mouthOpen: value }));
+        if (epoch === epochRef.current) update({ mouthOpen: 0 });
+        return;
+      }
+
+      await new Promise<void>((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          if (activeAudioRef.current === audio) activeAudioRef.current = null;
+          cancelAnimationFrame(animFrame);
+          update({ mouthOpen: 0 });
+          URL.revokeObjectURL(url);
+          resolve();
+        };
+        audio.onended = finish;
+        audio.onerror = finish;
+        audio.onpause = finish;
+      });
     },
     [update]
   );
