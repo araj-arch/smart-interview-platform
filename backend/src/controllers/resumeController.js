@@ -53,14 +53,41 @@ export const uploadResume = async (req, res) => {
           const aiParsed = aiResult.data.data || {};
           const current = await User.findById(userId);
           const existing = current?.resume?.parsed || {};
+
+          // Treat "Not detected" / "" as empty so a missing value never
+          // overwrites a real one (this is what broke name detection).
+          const clean = (value) => {
+            const text = typeof value === 'string' ? value.trim() : '';
+            return !text || /^not\s+detected$/i.test(text) ? '' : text;
+          };
+          const realList = (list) => {
+            if (!Array.isArray(list)) return [];
+            return list
+              .map((item) => (typeof item === 'string' ? item.trim() : ''))
+              .filter((item) => item && !/^not\s+detected$/i.test(item));
+          };
+          // Prefer the existing (regex) list when it has real entries,
+          // otherwise fall back to the AI list.
+          const pickList = (existingList, aiList) => {
+            const a = realList(existingList);
+            const b = realList(aiList);
+            if (a.length) return a;
+            if (b.length) return b;
+            return ['Not detected'];
+          };
+
+          // The regex heuristic is deterministic and now robust, so trust it
+          // first for the name; fall back to the LLM when it finds nothing.
+          const name = clean(existing.name) || clean(aiParsed.name) || 'Not detected';
+
           const merged = {
-            name: aiParsed.name || existing.name,
-            email: aiParsed.email || existing.email,
-            phone: aiParsed.phone || existing.phone,
-            skills: aiParsed.skills?.length ? aiParsed.skills : existing.skills,
-            education: existing.education?.length ? existing.education : (aiParsed.education || []),
-            projects: existing.projects?.length ? existing.projects : (aiParsed.projects || []),
-            experience: existing.experience?.length ? existing.experience : (aiParsed.experience || []),
+            name,
+            email: clean(existing.email) || clean(aiParsed.email) || 'Not detected',
+            phone: clean(existing.phone) || clean(aiParsed.phone) || 'Not detected',
+            skills: pickList(existing.skills, aiParsed.skills),
+            education: pickList(existing.education, aiParsed.education),
+            projects: pickList(existing.projects, aiParsed.projects),
+            experience: pickList(existing.experience, aiParsed.experience),
           };
           await User.findByIdAndUpdate(userId, { 'resume.parsed': merged });
           console.log('Resume AI-extracted and merged for', req.user.email);

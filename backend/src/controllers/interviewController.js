@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import Interview from '../models/Interview.js';
 import Feedback from '../models/Feedback.js';
 import { aiService } from '../services/aiService.js';
@@ -8,6 +9,12 @@ const clamp = (n) => Math.max(0, Math.min(100, Math.round(n)));
 const avg = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0);
 
 const VALID_COUNTS = [5, 10, 15];
+const VALID_TYPES = ['behavioral', 'coding', 'mixed', 'resume_jobrole'];
+const VALID_MODES = ['standard', 'conversational'];
+
+// GET /:id style routes must not hand a non-ObjectId to Mongoose, otherwise it
+// throws a CastError and the client sees a 500 instead of a clean 404.
+const hasValidId = (req) => mongoose.isValidObjectId(req.params.id);
 
 export const createInterview = async (req, res) => {
   try {
@@ -17,6 +24,19 @@ export const createInterview = async (req, res) => {
     const interviewMode = req.body?.mode || 'standard';
     const language = req.body?.language || '';
     const jobRole = req.body?.jobRole || '';
+
+    if (!VALID_TYPES.includes(interviewType)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid interview type "${interviewType}". Allowed values: ${VALID_TYPES.join(', ')}.`,
+      });
+    }
+    if (!VALID_MODES.includes(interviewMode)) {
+      return res.status(400).json({
+        success: false,
+        message: `Invalid interview mode "${interviewMode}". Allowed values: ${VALID_MODES.join(', ')}.`,
+      });
+    }
 
     const resume = (req.user.resume && req.user.resume.parsed) || null;
     let questions = [];
@@ -99,6 +119,9 @@ export const listInterviews = async (req, res) => {
 
 export const getInterview = async (req, res) => {
   try {
+    if (!hasValidId(req)) {
+      return res.status(404).json({ success: false, message: 'Interview not found' });
+    }
     const interview = await Interview.findOne({ _id: req.params.id, userId: req.user._id });
     if (!interview) {
       return res.status(404).json({ success: false, message: 'Interview not found' });
@@ -113,6 +136,9 @@ export const getInterview = async (req, res) => {
 
 export const completeInterview = async (req, res) => {
   try {
+    if (!hasValidId(req)) {
+      return res.status(404).json({ success: false, message: 'Interview not found' });
+    }
     const interview = await Interview.findOne({ _id: req.params.id, userId: req.user._id });
     if (!interview) {
       return res.status(404).json({ success: false, message: 'Interview not found' });
@@ -344,6 +370,9 @@ export const converseAction = async (req, res) => {
 
 export const appendTranscript = async (req, res) => {
   try {
+    if (!hasValidId(req)) {
+      return res.status(404).json({ success: false, message: 'Interview not found' });
+    }
     const { speaker, text, questionIndex } = req.body || {};
     if (speaker !== 'interviewer' && speaker !== 'candidate') {
       return res.status(400).json({ success: false, message: 'speaker must be "interviewer" or "candidate"' });
@@ -379,6 +408,9 @@ export const appendTranscript = async (req, res) => {
 
 export const fetchTranscript = async (req, res) => {
   try {
+    if (!hasValidId(req)) {
+      return res.status(404).json({ success: false, message: 'Interview not found' });
+    }
     const interview = await Interview.findOne({
       _id: req.params.id,
       userId: req.user._id,
@@ -395,6 +427,9 @@ export const fetchTranscript = async (req, res) => {
 
 export const cancelInterview = async (req, res) => {
   try {
+    if (!hasValidId(req)) {
+      return res.status(404).json({ success: false, message: 'Interview not found' });
+    }
     const interview = await Interview.findOneAndUpdate(
       { _id: req.params.id, userId: req.user._id, status: 'in_progress' },
       { status: 'cancelled' },
@@ -416,8 +451,12 @@ export const deleteInterviews = async (req, res) => {
     if (ids.length === 0) {
       return res.status(400).json({ success: false, message: 'ids array is required' });
     }
-    const result = await Interview.deleteMany({ _id: { $in: ids }, userId: req.user._id });
-    await Feedback.deleteMany({ interviewId: { $in: ids }, userId: req.user._id });
+    const validIds = ids.filter((id) => mongoose.isValidObjectId(id));
+    if (validIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'No valid interview ids were provided' });
+    }
+    const result = await Interview.deleteMany({ _id: { $in: validIds }, userId: req.user._id });
+    await Feedback.deleteMany({ interviewId: { $in: validIds }, userId: req.user._id });
     res.json({ success: true, deletedCount: result.deletedCount });
   } catch (err) {
     console.error('Delete interviews error:', err.message);
