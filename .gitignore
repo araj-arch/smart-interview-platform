@@ -25,6 +25,8 @@ build/
 # MongoDB local data
 database/
 *.log
+logs/
+*.pid
 
 # OS / editor
 .DS_Store
@@ -35,3 +37,8 @@ Thumbs.db
 # Test / coverage
 coverage/
 .pytest_cache/
+
+# Emotion model (downloaded on demand, ~35 MB)
+ai-service/models/*.onnx
+ai-service/models/*.part
+ai-service/models/test-face.jpg
