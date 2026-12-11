@@ -72,6 +72,230 @@ HEADER_STOP_WORDS = {
     "hobbies and interests", "personal details", "personal information",
 }
 
+# ---------------------------------------------------------------------------
+# Person-name detection
+# ---------------------------------------------------------------------------
+
+# Tokens that must never be treated as part of a person's name. Covers section
+# headings, job titles, degrees, and common place names found near the top of
+# resumes.
+NAME_STOP_WORDS = {
+    # Document / section headings
+    "resume", "curriculum", "vitae", "cv", "bio", "biodata", "profile",
+    "summary", "objective", "contact", "details", "information", "personal",
+    "experience", "education", "skills", "projects", "certifications",
+    "certification", "achievements", "awards", "publications", "languages",
+    "interests", "hobbies", "references", "declaration", "strengths",
+    "technical", "professional", "work", "employment", "internship",
+    "internships", "about", "portfolio", "linkedin", "github", "email",
+    "phone", "mobile", "address", "website", "location", "career",
+    # Job titles / roles
+    "engineer", "developer", "manager", "analyst", "intern", "student",
+    "designer", "consultant", "architect", "scientist", "lead", "specialist",
+    "administrator", "executive", "officer", "director", "professor",
+    "teacher", "researcher", "programmer", "associate", "assistant",
+    "trainee", "fresher", "graduate", "undergraduate",
+    # Education
+    "bachelor", "master", "btech", "mtech", "bsc", "msc", "bca", "mca",
+    "mba", "phd", "diploma", "degree", "university", "college", "school",
+    "institute", "science", "engineering", "technology", "computer",
+    # Common places (city / state / country lines)
+    "india", "bangalore", "bengaluru", "mumbai", "delhi", "pune", "chennai",
+    "hyderabad", "kolkata", "noida", "gurgaon", "ahmedabad", "jaipur",
+    "karnataka", "maharashtra", "telangana", "kerala", "gujarat", "rajasthan",
+    "usa", "uk", "canada", "australia", "singapore", "dubai", "germany",
+}
+
+NAME_HONORIFICS = {"mr", "mrs", "ms", "miss", "dr", "prof", "md", "er", "sri", "smt", "shri", "kumari"}
+
+NAME_STOP_WORDS |= {s.lower() for s in SKILL_KEYWORDS}
+
+NAME_LABEL_RE = re.compile(
+    r"^\s*(?:full\s*name|candidate\s*name|name)\s*[:\-–]\s*(.+)$", re.IGNORECASE
+)
+
+_NLP = None
+_NLP_LOADED = False
+
+
+def _get_nlp():
+    """Load spaCy lazily and at most once. Returns None if unavailable."""
+    global _NLP, _NLP_LOADED
+    if _NLP_LOADED:
+        return _NLP
+    _NLP_LOADED = True
+    try:
+        import spacy
+
+        _NLP = spacy.load("en_core_web_sm")
+    except Exception:
+        _NLP = None
+    return _NLP
+
+
+def _clean_name_token(token: str) -> str:
+    cleaned = token.strip(".,;:()[]{}<>|/\\!?\"'’“”")
+    # Preserve the period on single-letter initials: "K." -> "K."
+    if len(cleaned) == 1 and cleaned.isalpha() and token.endswith("."):
+        return cleaned + "."
+    return cleaned
+
+
+def _display_name(name: str) -> str:
+    """Title-case ALL-CAPS or all-lowercase names; keep mixed casing as-is."""
+    if not (name.isupper() or name.islower()):
+        return name
+
+    def cap(word: str) -> str:
+        parts = re.split(r"([\-'’])", word)
+        return "".join(
+            p if p in "-'’" else (p[:1].upper() + p[1:].lower()) for p in parts
+        )
+
+    return " ".join(cap(w) for w in name.split())
+
+
+def _name_score(line: str, index: int, labeled: bool = False):
+    """Score a candidate line as a person name.
+
+    Returns ``(score, cleaned_name)`` when the line looks like a name, else None.
+    """
+    raw = line.strip()
+    if not raw or len(raw) > 80:
+        return None
+
+    # A name is often the first segment of a contact line:
+    #   "Anand Raj | Bengaluru, India | anand@example.com"
+    if any(sep in raw for sep in ("|", "•", "·", "–", "—")):
+        raw = re.split(r"[|•·–—]", raw)[0].strip()
+
+    lowered = raw.lower()
+    if "@" in raw or "http" in lowered or "www." in lowered:
+        return None
+    if any(ch.isdigit() for ch in raw):
+        return None
+    if re.search(r"[\/\\_=<>]", raw):
+        return None
+
+    tokens = raw.split()
+    if not tokens:
+        return None
+    if len(tokens) > 4:
+        # A name is sometimes embedded at the start of a summary line:
+        #   "Anand Raj is a software engineer with 3 years of experience."
+        # Only trust this near the very top of the document.
+        if index > 4:
+            return None
+        lead = []
+        for tok in tokens[:4]:
+            c = _clean_name_token(tok)
+            if not c or not c[:1].isupper():
+                break
+            lead.append(tok)
+            if len(lead) == 3:
+                break
+        if len(lead) < 2 or len(lead) >= len(tokens):
+            return None
+        following = _clean_name_token(tokens[len(lead)])
+        if not following or following[:1].isupper():
+            return None
+        tokens = lead
+
+    cleaned = []
+    for tok in tokens:
+        c = _clean_name_token(tok)
+        if not c:
+            return None
+        low = c.lower()
+        if low in NAME_HONORIFICS:
+            continue
+        if not re.fullmatch(r"[A-Za-z][A-Za-z.'\-]*", c):
+            return None
+        # Single uppercase letters are initials ("Anand R. Raj") — never treat
+        # them as skill/stop words even though some skills are one letter.
+        is_initial = len(c.rstrip(".")) == 1 and c[:1].isupper()
+        if not is_initial and low in NAME_STOP_WORDS:
+            return None
+        cleaned.append(c)
+
+    if not cleaned:
+        return None
+
+    # A single token is risky ("Bengaluru", "Anand"). Only trust it when the
+    # line is ALL CAPS, explicitly labelled, or came from spaCy.
+    if len(cleaned) == 1 and not (raw.isupper() or labeled):
+        return None
+
+    # Reject stray one-letter words (initials like "K." are fine).
+    for c in cleaned:
+        if len(c) == 1 and not c.isupper():
+            return None
+
+    score = 0
+    if index <= 2:
+        score += 4
+    elif index <= 5:
+        score += 2
+    elif index <= 8:
+        score += 1
+    if labeled:
+        score += 5
+    if raw.isupper():
+        score += 2
+    if all(c[:1].isupper() for c in cleaned):
+        score += 2
+    if 2 <= len(cleaned) <= 3:
+        score += 2
+    if len(cleaned) == 4:
+        score -= 1
+
+    return score, " ".join(cleaned)
+
+
+def detect_name(text: str, fallback: str = "Not detected"):
+    """Find the most likely person name near the top of the resume.
+
+    The heuristic runs first and is fully independent of spaCy: a broken or
+    blocked spaCy install must never disable name detection. spaCy NER is only
+    consulted as a last resort.
+    """
+    try:
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if not lines:
+            return fallback
+
+        best = None  # (score, name)
+        for index, line in enumerate(lines[:12]):
+            labeled = False
+            candidate = line
+            match = NAME_LABEL_RE.match(line)
+            if match:
+                labeled = True
+                candidate = match.group(1).strip()
+
+            result = _name_score(candidate, index, labeled)
+            if result is None:
+                continue
+            if best is None or result[0] > best[0]:
+                best = result
+
+        if best is not None and best[0] >= 4:
+            return _display_name(best[1])
+
+        # Last resort: spaCy NER (isolated so failures cannot break the above).
+        nlp = _get_nlp()
+        if nlp is not None:
+            for ent in nlp(text[:1500]).ents:
+                if ent.label_ != "PERSON":
+                    continue
+                result = _name_score(ent.text, 0, labeled=True)
+                if result is not None:
+                    return _display_name(result[1])
+
+        return fallback
+    except Exception:
+        return fallback
+
 
 def extract_text_from_pdf(data: bytes) -> str:
     """Extract plain text from a PDF byte buffer using PyMuPDF."""
@@ -87,41 +311,6 @@ def extract_text_from_pdf(data: bytes) -> str:
     finally:
         if doc is not None:
             doc.close()
-
-
-def detect_name(text: str, fallback: str = "Not detected"):
-    """Try to find a plausible person name near the top of the resume."""
-    try:
-        import spacy
-
-        try:
-            nlp = spacy.load("en_core_web_sm")
-        except Exception:
-            nlp = None
-
-        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
-        if not lines:
-            return fallback
-
-        # First non-empty line that looks like a name (2-4 capitalized words, no @)
-        for line in lines[:8]:
-            words = line.split()
-            if len(words) < 1 or len(words) > 5:
-                continue
-            if "@" in line or any(c.isdigit() for c in line):
-                continue
-            if all(w[:1].isupper() for w in words if w[:1].isalpha()) and len(line) < 60:
-                return line.strip()
-
-        if nlp is not None:
-            doc = nlp(text[:2000])
-            persons = [ent.text for ent in doc.ents if ent.label_ == "PERSON"]
-            if persons:
-                return persons[0].strip()
-
-        return fallback
-    except Exception:
-        return fallback
 
 
 def parse_resume_pdf(data: bytes) -> dict:

@@ -1,5 +1,6 @@
 """LLM-powered ATS resume analysis using Groq (fast), with Ollama fallback."""
 
+import asyncio
 import json
 import re
 from groq import Groq
@@ -62,7 +63,8 @@ async def analyze_resume(resume_text: str, jd_text: str | None = None) -> dict:
     if GROQ_API_KEY:
         try:
             client = Groq(api_key=GROQ_API_KEY)
-            response = client.chat.completions.create(
+            response = await asyncio.to_thread(
+                client.chat.completions.create,
                 model=GROQ_MODEL,
                 messages=[
                     {"role": "system", "content": SYSTEM_PROMPT},

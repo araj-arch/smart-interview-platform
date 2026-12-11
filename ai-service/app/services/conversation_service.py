@@ -3,9 +3,10 @@
 Falls back to Ollama if Groq is unavailable.
 """
 
+import asyncio
 import json
 import re
-from groq import Groq
+from groq import Groq, AsyncGroq
 from ..config import GROQ_API_KEY, GROQ_MODEL, OLLAMA_URL, OLLAMA_MODEL
 import httpx
 
@@ -108,7 +109,9 @@ async def converse(
     if GROQ_API_KEY:
         try:
             client = Groq(api_key=GROQ_API_KEY)
-            response = client.chat.completions.create(
+            # Run the blocking SDK call off the event loop.
+            response = await asyncio.to_thread(
+                client.chat.completions.create,
                 model=GROQ_MODEL,
                 messages=[
                     {"role": "system", "content": SYSTEM_PROMPT},
@@ -140,8 +143,10 @@ async def converse_stream(
     )
 
     if GROQ_API_KEY:
-        client = Groq(api_key=GROQ_API_KEY)
-        stream = client.chat.completions.create(
+        # AsyncGroq streams natively, so the event loop stays responsive while
+        # the interviewer's next line is generated.
+        client = AsyncGroq(api_key=GROQ_API_KEY)
+        stream = await client.chat.completions.create(
             model=GROQ_MODEL,
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
@@ -151,7 +156,7 @@ async def converse_stream(
             max_tokens=512,
             stream=True,
         )
-        for chunk in stream:
+        async for chunk in stream:
             if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
                 yield chunk.choices[0].delta.content
     else:

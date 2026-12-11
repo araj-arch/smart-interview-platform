@@ -8,7 +8,7 @@ uvicorn[standard]==0.32.1
 python-multipart==0.0.20
 python-dotenv==1.0.1
 
-# --- Core numeric (TF 2.18 and MediaPipe require numpy < 2.0) ---
+# --- Core numeric (opencv / onnxruntime are built against numpy < 2.0 here) ---
 numpy==1.26.4
 
 # --- Resume parsing (PDF + regex) ---
@@ -20,28 +20,17 @@ spacy==3.8.2
 en-core-web-sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl
 
 # --- Computer vision ---
-# DeepFace hard-requires opencv-python while MediaPipe requires
-# opencv-contrib-python. Both are pinned to the SAME version so they
-# coexist cleanly (contrib is a superset of the base package).
+# opencv-contrib is a superset of opencv-python; both pinned to the same
+# version so they coexist cleanly.
 opencv-python==4.11.0.86
 opencv-contrib-python==4.11.0.86
-mediapipe==0.10.14
-
-# --- MediaPipe pulls in JAX; pin a JAX version compatible with the
-# ml-dtypes range required by TensorFlow 2.18 (<0.5.0). ---
-jax==0.4.28
-jaxlib==0.4.28
-ml-dtypes==0.4.1
 
 # --- Emotion detection ---
-# DeepFace requires TensorFlow; TensorFlow is added because the selected
-# DeepFace installation genuinely requires it for emotion analysis.
-deepface==0.0.93
-tensorflow==2.18.0
-keras==3.8.0
-# DeepFace's retinaface dependency requires tf-keras under Keras 3 / TF 2.18.
-tf-keras==2.18.0
-pandas==2.2.3
+# Emotion is classified with a small FER+ ONNX model (64x64 grayscale) run on
+# onnxruntime. The previous DeepFace/MediaPipe stack required TensorFlow, whose
+# native DLL is blocked by Application Control policy on some Windows machines,
+# which made every frame fail. OpenCV Haar cascades handle face/eye detection.
+onnxruntime==1.29.0
 
 # --- HTTP client for Ollama LLM calls ---
 httpx==0.27.2
@@ -50,7 +39,8 @@ httpx==0.27.2
 groq==1.6.0
 
 # --- Text-to-speech for avatar lip-sync (free, no API keys) ---
-edge-tts==7.2.8
+# 7.4.2 fixes the HTTP 403 / Sec-MS-GEC token rejection seen with 7.2.x.
+edge-tts==7.4.2
 
 # --- Speech-to-text for conversational mode (runs locally, no API keys) ---
 faster-whisper==1.1.0

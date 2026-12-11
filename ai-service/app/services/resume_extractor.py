@@ -8,6 +8,8 @@ from raw resume text using an LLM.
 import json
 from groq import Groq
 from ..config import GROQ_API_KEY, GROQ_MODEL, OLLAMA_URL, OLLAMA_MODEL
+from .resume_parser import _display_name, _name_score
+import asyncio
 import httpx
 
 SYSTEM_PROMPT = """You are an expert resume parser. Given raw text extracted from a resume PDF, extract structured information and return ONLY a valid JSON object (no markdown fences, no preamble) with this exact structure:
@@ -29,7 +31,41 @@ CRITICAL RULES:
 - Return empty arrays [] if a section is not found.
 - Do NOT invent information not in the resume.
 - Keep each array to a maximum of 8 items.
-- DO NOT repeat items."""
+- DO NOT repeat items.
+
+NAME RULES (very important):
+- "name" must be the candidate's actual full name, usually the largest line at the very top of the resume.
+- NEVER return a section heading ("Resume", "Curriculum Vitae", "Profile", "Summary", "Contact"), a job title ("Software Engineer", "Developer", "Intern"), a company, an institution, a city/country, an email, or a phone number as the name.
+- A valid name is 1-4 words of letters only (initials and hyphens are fine), e.g. "Anand Raj" or "Anand K. Raj".
+- If you cannot identify a real person name with high confidence, return "" (empty string). Never guess and never return "Not detected"."""
+
+
+_INVALID_NAME_VALUES = {
+    "", "not detected", "n/a", "na", "none", "unknown", "null", "-", "--",
+}
+
+
+def _sanitize_name(value) -> str:
+    """Reject headings, titles, places and placeholders returned as the name."""
+    if not isinstance(value, str):
+        return ""
+    name = " ".join(value.split())
+    if name.lower() in _INVALID_NAME_VALUES:
+        return ""
+    # A sentence or a long phrase is never a name.
+    if len(name.split()) > 4:
+        return ""
+    # Reuse the regex heuristic's validator: rejects section headings, job
+    # titles, emails, phone-like strings, cities, and 5+ word phrases.
+    scored = _name_score(name, 0, labeled=True)
+    if scored is None:
+        return ""
+    cleaned = scored[1]
+    # A single word is usually a company/skill; the regex heuristic already
+    # covers legitimate single-word (all-caps) names.
+    if len(cleaned.split()) < 2:
+        return ""
+    return _display_name(cleaned)
 
 
 def _parse_response(raw: str) -> dict:
@@ -54,6 +90,9 @@ def _parse_response(raw: str) -> dict:
     for field in ("skills", "education", "projects", "experience"):
         if field in result and isinstance(result[field], list):
             result[field] = [_item_to_str(item) for item in result[field] if item]
+
+    # The LLM sometimes returns a heading or job title as the name.
+    result["name"] = _sanitize_name(result.get("name"))
     return result
 
 
@@ -89,7 +128,8 @@ async def extract_resume_data(raw_text: str) -> dict:
     if GROQ_API_KEY:
         try:
             client = Groq(api_key=GROQ_API_KEY)
-            response = client.chat.completions.create(
+            response = await asyncio.to_thread(
+                client.chat.completions.create,
                 model=GROQ_MODEL,
                 messages=[
                     {"role": "system", "content": SYSTEM_PROMPT},

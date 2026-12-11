@@ -3,6 +3,7 @@
 Uses Groq API for AI-generated questions; falls back to a hand-written bank.
 """
 
+import asyncio
 import json
 import random
 from groq import Groq
@@ -171,7 +172,8 @@ Return ONLY a valid JSON array. No markdown fences, no extra text."""
 Generate exactly {count} interview questions tailored to this candidate.
 Return ONLY a valid JSON array. No markdown fences, no extra text."""
 
-        response = client.chat.completions.create(
+        response = await asyncio.to_thread(
+            client.chat.completions.create,
             model=GROQ_MODEL,
             messages=[
                 {"role": "system", "content": system_prompt},
