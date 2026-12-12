@@ -16,6 +16,18 @@ const VALID_MODES = ['standard', 'conversational'];
 // throws a CastError and the client sees a 500 instead of a clean 404.
 const hasValidId = (req) => mongoose.isValidObjectId(req.params.id);
 
+// A second "finish" request can arrive while the first is still generating
+// feedback (double click, retry, second tab). Wait for that feedback instead of
+// returning a half-filled result.
+const waitForFeedback = async (interviewId, timeoutMs = 30000) => {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const feedback = await Feedback.findOne({ interviewId });
+    if (feedback || Date.now() >= deadline) return feedback;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+};
+
 export const createInterview = async (req, res) => {
   try {
     const count = Number(req.body?.count) || 10;
@@ -181,16 +193,40 @@ export const completeInterview = async (req, res) => {
     const confidence = computeConfidence(eyeContactSummary, emotionScore, communication, normalizedAnswers);
     const overall = clamp(communication * 0.25 + technical * 0.25 + confidence * 0.25 + emotionScore * 0.25);
 
-    interview.answers = normalizedAnswers;
-    interview.scores = { communication, confidence, technical, emotion: emotionScore, overall };
-    interview.emotionSummary = emotionSummary;
-    interview.eyeContactSummary = eyeContactSummary;
-    interview.voiceMetrics = voiceMetrics;
-    interview.transcript = transcript;
-    interview.overallScore = overall;
-    interview.duration = duration;
-    interview.status = 'completed';
-    await interview.save();
+    // Use findOneAndUpdate instead of document.save(): replacing an array makes
+    // Mongoose 8 enable optimistic concurrency, so a transcript entry saved at
+    // the same time threw "No matching document found ... version N".
+    // One atomic update also makes finishing twice safe.
+    const completed = await Interview.findOneAndUpdate(
+      { _id: interview._id, userId: req.user._id, status: 'in_progress' },
+      {
+        $set: {
+          answers: normalizedAnswers,
+          scores: { communication, confidence, technical, emotion: emotionScore, overall },
+          emotionSummary,
+          eyeContactSummary,
+          voiceMetrics,
+          transcript,
+          overallScore: overall,
+          duration,
+          status: 'completed',
+        },
+      },
+      { new: true, runValidators: true }
+    );
+
+    if (!completed) {
+      // Another request finished it first (double click / retry), or it was cancelled.
+      const current = await Interview.findOne({ _id: interview._id, userId: req.user._id });
+      if (!current) {
+        return res.status(404).json({ success: false, message: 'Interview not found' });
+      }
+      if (current.status === 'cancelled') {
+        return res.status(409).json({ success: false, message: 'This interview was cancelled.' });
+      }
+      const existing = await waitForFeedback(current._id);
+      return res.json({ success: true, interview: current, feedback: existing || null });
+    }
 
     const aiPayload = {
       scores: { communication, confidence, technical, emotion: emotionScore, overall },
@@ -225,20 +261,28 @@ export const completeInterview = async (req, res) => {
       suggestions = fallback.suggestions;
     }
 
-    const feedback = await Feedback.create({
-      userId: req.user._id,
-      interviewId: interview._id,
-      communicationScore: communication,
-      confidenceScore: confidence,
-      technicalScore: technical,
-      emotionScore,
-      overallScore: overall,
-      strengths,
-      weaknesses,
-      suggestions,
-    });
+    // Upsert so two simultaneous finish requests cannot both insert feedback
+    // (interviewId is unique, which previously produced a 11000 duplicate error).
+    const feedback = await Feedback.findOneAndUpdate(
+      { interviewId: completed._id },
+      {
+        $setOnInsert: {
+          userId: req.user._id,
+          interviewId: completed._id,
+          communicationScore: communication,
+          confidenceScore: confidence,
+          technicalScore: technical,
+          emotionScore,
+          overallScore: overall,
+          strengths,
+          weaknesses,
+          suggestions,
+        },
+      },
+      { new: true, upsert: true, setDefaultsOnInsert: true }
+    );
 
-    res.json({ success: true, interview, feedback });
+    res.json({ success: true, interview: completed, feedback });
   } catch (err) {
     console.error('Complete interview error:', err.message);
     res.status(500).json({ success: false, message: 'Could not complete the interview. Please try again.' });
